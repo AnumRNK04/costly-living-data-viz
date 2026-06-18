@@ -1,0 +1,675 @@
+---
+title: "CostOfLiving_WAxData"
+author: "Anum Razak Nazeer Kasim, Laila Othmane, and Ankita Kamti"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r libraries}
+library(tidyverse)
+library(tidycensus)
+library(sf)
+library(maps)
+library(viridis)
+library(janitor)
+library(plotly)
+```
+
+
+```{r census-key}
+census_api_key("66865b7e5668c3cab8811b53aab8bbe870af83ac", install = TRUE, overwrite = TRUE)
+
+readRenviron("~/.Renviron")
+```
+
+# ACS Data
+
+We are using table **b25070**, which contains rent burden information from the ACS.
+
+```{r get-data}
+# Downloading the data for all states.
+
+rent_data <- get_acs(
+  geography = "state",
+  table = "B25070",
+  year = 2023,
+  survey = "acs5",
+  output = "wide"
+)
+
+View(rent_data)
+```
+
+# Clean and prepare data
+
+Renaming long variable names into simple ones and calculate:
+ - Total rent-burdened households
+ - Percent cost-burdened
+ - Percent severely burdened
+ 
+```{r clean-data}
+rent_clean <- rent_data %>%
+  rename(
+    total_renters = B25070_001E,
+    rent_30_34 = B25070_007E,
+    rent_35_39 = B25070_008E,
+    rent_40_49 = B25070_009E,
+    rent_50_plus = B25070_010E
+  ) %>%
+  mutate(
+    cost_burdened = rent_30_34 + rent_35_39 + rent_40_49 + rent_50_plus,
+    pct_cost_burdened = round((cost_burdened / total_renters) * 100, 1),
+    pct_severely_burdened = round((rent_50_plus / total_renters) * 100, 1)
+  ) %>%
+  clean_names() %>%
+  rename(NAME = name)
+
+rent_clean <- rent_clean %>%
+  mutate(
+    state = NAME,
+    region = case_when(
+      NAME %in% c("Maine","New Hampshire","Vermont","Massachusetts","Rhode Island","Connecticut",
+                  "New York","New Jersey","Pennsylvania") ~ "Northeast",
+      NAME %in% c("Ohio","Indiana","Illinois","Michigan","Wisconsin",
+                  "Minnesota","Iowa","Missouri","North Dakota","South Dakota","Nebraska","Kansas") ~ "Midwest",
+      NAME %in% c("Delaware","Maryland","District of Columbia","Virginia","West Virginia",
+                  "North Carolina","South Carolina","Georgia","Florida","Kentucky","Tennessee","Alabama","Mississippi",
+                  "Arkansas","Louisiana","Texas","Oklahoma") ~ "South",
+      TRUE ~ "West"
+    )
+  )
+
+View(rent_clean)
+head(rent_clean)
+```
+
+```{r save-file}
+write.csv(rent_clean, "acs_rent_burden_2023.csv")
+```
+
+## Laila's Visualizations:
+State-Level Rent Burden Analysis
+
+**Objective:** This part explores how rent burden varies across U.S. states and identifies where renters face the most pressure. By comparing moderate rent burden (>30% of income on rent), severe rent burden (>50%), and a ranking of states, we highlight patterns in affordability and show which states are most and least burdened.
+
+**Research Questions:**
+
+1. How does rent burden (>30% of income on rent) vary across U.S. states, and what geographic patterns appear on the map?  
+2. How is moderate rent burden (>30%) related to severe rent burden (>50%) across states?  
+3. Which states are the least and most severely rent-burdened (>50%), and how do they compare when ranked?
+
+This section shows a U.S. map of rent burden (percent paying more than 30% of income on rent) using ACS 2023 data.
+
+```{r laila-map-interactive1, echo=FALSE, message=FALSE, warning=FALSE, fig.width=12, fig.height=8}
+library(plotly)
+library(tigris)
+library(sf)
+library(tidyverse)
+library(dplyr)
+options(tigris_use_cache = TRUE)
+
+rent_map <- rent_clean %>%
+  mutate(
+    tooltip = paste0(
+      "State: ", NAME,
+      "<br>Total renters: ", total_renters,
+      "<br>% Cost Burdened (>30%): ", pct_cost_burdened, "%",
+      "<br>% Severely Burdened (>50%): ", pct_severely_burdened, "%"
+    )
+  )
+
+states_sf <- states(cb = TRUE) %>%
+  filter(!STUSPS %in% c("AK", "HI", "PR"))
+
+map_data <- states_sf %>%
+  left_join(rent_map, by = c("NAME" = "NAME"))
+
+p <- ggplot(map_data) +
+  geom_sf(aes(fill = pct_cost_burdened, text = tooltip),
+          color = "white", size = 0.3) +
+  geom_sf_text(aes(label = STUSPS), size = 3, color = "white") +
+  scale_fill_viridis_c(option = "inferno") +
+  coord_sf(xlim = c(-125, -66), ylim = c(24, 50), expand = FALSE) +
+  labs(
+    title    = "Rent Burden Across U.S. States (2023)",
+    subtitle = "Paying More Than 30% of Income on Rent",
+    fill     = "% Cost Burdened"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text  = element_blank(),
+    axis.title = element_blank(),
+    axis.ticks = element_blank()
+  )
+
+ggplotly(p, tooltip = "text")
+```
+
+
+
+## Interpretation for the map:
+
+This interactive map shows how rent burden varies across U.S. states. Darker colors represent states where a higher percentage of renter households spend more than 30% of their income on rent. States with higher rent burden show greater financial pressure on renters and may indicate limited affordable housing options.
+
+## Question 1: Distribution Analysis
+
+The map shows a clear distribution of rent burden across the U.S. Western and Northeastern states have the highest rent burden, with states like California, Nevada, Florida, and New York reaching above 50%. These states appear in the yellow and bright orange colors. In contrast, many Midwestern and central states—such as North Dakota, South Dakota, Iowa, Nebraska, and Kansas—have much lower rent burdens, shown in the darker purple shades. This pattern shows that high rent burden is not evenly spread; it is concentrated in coastal and high-cost states, while the middle of the country tends to be more affordable for renters.
+
+## Question 2 
+
+
+```{r laila_scatter_interactive2, echo=FALSE, message=FALSE, warning=FALSE}
+library(plotly)
+
+p <- ggplot(rent_clean, aes(x = pct_cost_burdened,
+                            y = pct_severely_burdened,
+                           text = paste0(
+                              "<b>", NAME, "</b><br>",
+                              "% Cost Burdened (>30%): ", pct_cost_burdened, "%<br>",
+                            "% Severe Burden (>50%): ", pct_severely_burdened, "%"
+                            )
+                            )) +
+                            
+  geom_point(color = "purple", size = 3, alpha = 0.7) +
+  geom_smooth(method = "lm", se = FALSE, color = "black", size = 1) +
+  labs(
+    title = "Relationship Between Cost Burden (>30%) and Severe Rent Burden (>50%)",
+    x = "% Paying >30% of Income on Rent",
+    y = "% Paying >50% of Income on Rent"
+  ) +
+  theme_minimal(base_size = 14)
+
+ggplotly(p, tooltip = "text")
+
+```
+
+## Question 3 - Bar Chart
+```{r laila_q3_bar, fig.height=10, fig.width=10, echo=FALSE, message=FALSE, warning=FALSE}
+library(dplyr)
+library(ggplot2)
+library(plotly)
+
+p_q5 <- ggplot(
+  rent_clean %>%
+    arrange(pct_severely_burdened) %>%                # sort states
+    mutate(NAME = factor(NAME, levels = NAME)),       # keep that order
+  aes(
+    x    = pct_severely_burdened,
+    y    = NAME,
+    fill = pct_severely_burdened,
+    text = paste0(
+      "<b>", NAME, "</b><br>",
+      "% Severely Burdened (>50%): ", pct_severely_burdened, "%"
+    )
+  )
+) +
+  geom_col(width = 0.7) +
+  scale_fill_gradient(
+    name = "% Severely Burdened",
+    low  = "#C7F9CC",
+    high = "#9B5DE5"
+  ) +
+  labs(
+    title    = "Ranking of States by Severe Rent Burden (>50% of Income)",
+    subtitle = "Least burdened states at the top → most burdened at the bottom",
+    x        = "% of renter households paying >50% of income on rent",
+    y        = "State"
+  ) +
+  scale_y_discrete(expand = expansion(mult = c(0.02, 0.02))) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.y     = element_text(size = 6),
+    legend.position = "right"
+  )
+
+ggplotly(p_q5, tooltip = "text")
+
+```
+
+## Question 5
+Ranking (Most & Least Affordable States)
+
+From the map, the least affordable states (highest rent burden) are the ones with the brightest colors. These include Florida, California, Nevada, Arizona, New Jersey, and New York. These states have more than half of renters paying over 30% of their income on rent.
+The most affordable states (lowest rent burden) are the darkest purple states. These include North Dakota, South Dakota, Iowa, Nebraska, and Wyoming. These states have the smallest share of renters spending more than 30% on rent.
+This ranking helps quickly identify which states face the greatest housing cost pressure and which states offer more affordable rental markets.
+
+
+## Anum — Regional Analysis: Housing Affordability Across U.S. Regions
+
+**Objective:** This section analyzes regional variations in rent burden to identify which areas face the greatest housing affordability challenges and understand relationships between different burden levels.
+
+**Research Questions:**
+1. Which U.S. Census region has the highest rent burden?
+2. How is moderate rent burden (30%+) related to severe rent burden (50%+)?
+3. What patterns emerge in regional housing affordability?
+
+**Data & Methodology:** Using ACS 2023 5-year estimates (Table B25070), states were grouped into Census regions, and rent burden was calculated as the percentage of renter households spending >30% of income on housing.
+
+
+# Anum — Regional Analysis: Housing Affordability Across U.S. Regions
+
+**Objective:** This section analyzes regional variations in rent burden to identify which areas face the greatest housing affordability challenges and understand relationships between different burden levels.
+
+**Research Questions:**
+1. Which U.S. Census region has the highest rent burden?
+2. How is moderate rent burden (30%+) related to severe rent burden (50%+)?
+3. What patterns emerge in regional housing affordability?
+
+**Data & Methodology:** Using ACS 2023 5-year estimates (Table B25070), states were grouped into Census regions, and rent burden was calculated as the percentage of renter households spending >30% of income on housing.
+
+```{r anum-simple-prep}
+# Simple region setup with tooltips
+rent_region <- rent_clean %>%
+  mutate(
+    region = case_when(
+      state %in% c("Maine", "New Hampshire", "Vermont", "Massachusetts", 
+                   "Rhode Island", "Connecticut", "New York", 
+                   "New Jersey", "Pennsylvania") ~ "Northeast",
+      state %in% c("Ohio", "Indiana", "Illinois", "Michigan", "Wisconsin",
+                   "Minnesota", "Iowa", "Missouri", "North Dakota", 
+                   "South Dakota", "Nebraska", "Kansas") ~ "Midwest",
+      state %in% c("Delaware", "Maryland", "District of Columbia", 
+                   "Virginia", "West Virginia", "North Carolina", 
+                   "South Carolina", "Georgia", "Florida", "Kentucky", 
+                   "Tennessee", "Alabama", "Mississippi", "Arkansas", 
+                   "Louisiana", "Texas", "Oklahoma") ~ "South",
+      TRUE ~ "West"
+    ),
+    # Tooltip for interactive plots
+    tooltip = paste(
+      state, " (", region, ")", "<br>",
+      "Cost Burdened: ", pct_cost_burdened, "%<br>",
+      "Severely Burdened: ", pct_severely_burdened, "%<br>",
+      "Total Renters: ", format(total_renters, big.mark = ","),
+      sep = ""
+    )
+  )
+
+# Get map and join data
+us_map <- tigris::states(cb = TRUE) %>%
+  filter(!STUSPS %in% c("AK", "HI", "PR"))
+
+map_data <- us_map %>%
+  left_join(rent_region, by = "NAME")
+```
+
+
+# Cloropleth Map: Map of Rent Burden by Region
+
+```{r anum-faceted-map, fig.height=8, fig.width=12}
+library(plotly)
+
+# Order regions by average burden for better display
+region_order <- rent_region %>%
+  group_by(region) %>%
+  summarise(avg = mean(pct_cost_burdened)) %>%
+  arrange(desc(avg)) %>%
+  pull(region)
+
+map_data$region <- factor(map_data$region, levels = region_order)
+
+# Create the map - LARGER size
+p <- ggplot(map_data %>%
+              filter(!is.na(region))) +
+  geom_sf(aes(fill = pct_cost_burdened, text = tooltip), 
+          color = "white", size = 0.3) +
+  scale_fill_viridis_c(
+    name = "% Cost Burdened",
+    option = "inferno",
+    limits = c(30, 60)
+  ) +
+  facet_wrap(~ region, ncol = 2) +  # 2 columns for larger maps
+  labs(
+    title = "Rent Burden Across U.S. Regions (2023)",
+    subtitle = "Darker colors = higher percentage of renters paying >30% of income"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text = element_blank(),
+    strip.text = element_text(face = "bold", size = 14),  # Larger text
+    plot.title = element_text(face = "bold", size = 20, hjust = 0.5),
+    plot.subtitle = element_text(size = 14, hjust = 0.5),
+    legend.position = "bottom",
+    legend.key.width = unit(2, "cm"),  # Wider legend
+    strip.background = element_rect(fill = "lightgray")
+  )
+
+# Make interactive
+ggplotly(p, tooltip = "text", height = 800, width = 1200) %>%
+  layout(
+    hoverlabel = list(bgcolor = "white", font = list(size = 12)),
+    margin = list(t = 100)
+  )
+```
+
+Map Interpretation: This faceted map shows rent burden across the four U.S. Census regions. Darker colors indicate higher percentages of renters paying more than 30% of their income on housing. The West region shows the darkest colors overall, suggesting the highest rent burden, while the Midwest appears lightest, indicating lower burden.
+
+# Bar Chart: Compare Regional Averages
+
+
+```{r anum-regional-averages}
+# Calculate regional averages
+region_stats <- rent_region %>%
+  group_by(region) %>%
+  summarise(
+    avg_burden = round(mean(pct_cost_burdened), 1),
+    min_burden = round(min(pct_cost_burdened), 1),
+    max_burden = round(max(pct_cost_burdened), 1),
+    states = n()
+  ) %>%
+  arrange(desc(avg_burden)) %>%
+  mutate(
+    bar_tooltip = paste(
+      "<b>", region, " region</b><br>",
+      "Average: ", avg_burden, "%<br>",
+      "Range: ", min_burden, "% - ", max_burden, "%<br>",
+      "States: ", states,
+      sep = ""
+    )
+  )
+
+# Create interactive bar chart
+fig <- plot_ly(
+  data = region_stats,
+  x = ~reorder(region, -avg_burden),
+  y = ~avg_burden,
+  type = "bar",
+  color = ~region,
+  colors = viridis::viridis_pal()(4),
+  text = ~bar_tooltip,
+  hoverinfo = "text",
+  marker = list(line = list(color = "white", width = 1))
+) %>%
+  layout(
+    title = list(
+      text = "<b>Average Rent Burden by Region</b>",
+      x = 0.5,
+      font = list(size = 18)
+    ),
+    xaxis = list(
+      title = "Region",
+      tickangle = -15
+    ),
+    yaxis = list(
+      title = "Average % Cost Burdened",
+      range = c(0, 55)
+    ),
+    hoverlabel = list(
+      bgcolor = "white",
+      font = list(size = 12)
+    ),
+    showlegend = FALSE
+  )
+
+# Add value labels on top of bars
+fig <- fig %>% add_annotations(
+  text = ~paste0(avg_burden, "%"),
+  x = ~reorder(region, -avg_burden),
+  y = ~avg_burden,
+  yshift = 10,
+  showarrow = FALSE,
+  font = list(size = 12, color = "black")
+)
+
+fig
+```
+
+Bar Chart Interpretation: This bar chart provides a clear comparison of average rent burden across regions. The West has the highest average burden (approximately 48%), followed by the Northeast, South, and Midwest with the lowest burden (approximately 39%). This confirms the visual patterns seen in the map.
+
+# Scatter Plot: Relationship Between Two Burden Types (Cost-Burdened vs Severely Burdened)
+
+```{r anum-burden-types}
+# Prepare data with enhanced tooltips
+scatter_data <- rent_region %>%
+  mutate(
+    scatter_tooltip = paste(
+      "<b>", NAME, "</b><br>",
+      "Region: <i>", region, "</i><br>",
+      "Cost Burdened (30%+): <b>", pct_cost_burdened, "%</b><br>",
+      "Severely Burdened (50%+): <b>", pct_severely_burdened, "%</b><br>",
+      "Ratio (Severe/Cost): ", round(pct_severely_burdened/pct_cost_burdened, 2),
+      sep = ""
+    )
+  )
+
+# Create base plot
+p_scatter <- ggplot(scatter_data, 
+       aes(x = pct_cost_burdened, 
+           y = pct_severely_burdened,
+           color = region,
+           text = scatter_tooltip)) +
+  geom_point(size = 4, alpha = 0.8) +
+  geom_smooth(method = "lm", se = FALSE, size = 0.8, alpha = 0.3) +
+  scale_color_viridis_d(option = "viridis") +
+  labs(
+    title = "Regional Analysis: Cost Burden vs. Severe Burden Relationship",
+    subtitle = "Linear trend lines show regional patterns | Hover for state details",
+    x = "% Cost Burdened (paying 30%+ of income on rent)",
+    y = "% Severely Burdened (paying 50%+ of income on rent)",
+    color = "Region",
+    caption = "Statistical Note: Trend lines represent linear regression within each region\nSteeper slopes indicate faster growth in severe burden as cost burden increases"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5, size = 16),
+    plot.subtitle = element_text(hjust = 0.5, color = "gray40", size = 12),
+    plot.caption = element_text(hjust = 0, color = "gray50", size = 10),
+    legend.position = "right",
+    legend.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+# Make interactive
+ggplotly(p_scatter, tooltip = "text") %>%
+  layout(
+    hoverlabel = list(
+      bgcolor = "white",
+      font = list(family = "Arial", size = 11),
+      bordercolor = "black"
+    ),
+    margin = list(t = 80)
+  )
+```
+
+Scatter Plot Interpretation: This scatter plot shows the relationship between two types of rent burden. The upward trend indicates that states with higher percentages of cost-burdened renters (x-axis) also tend to have higher percentages of severely burdened renters (y-axis). Points are color-coded by region, showing that Western states cluster in the upper-right quadrant (high burden in both categories), while Midwestern states cluster in the lower-left (lower burden in both categories).
+
+
+# Ankita - Visualizations
+
+How does rent burden differ across U.S. Census regions, and how much variation is there among states within each region?
+
+```{r rent-region, fig.height = 5}
+rent_region_nogeo <- rent_region %>%
+  st_drop_geometry()
+
+ggplot(rent_region_nogeo,
+       aes(x = region, y = pct_cost_burdened, fill = region)) +
+  geom_boxplot(alpha = 0.8, outlier.alpha = 0.7) +
+  labs(
+    title = "Rent Burden by US Census Region",
+    subtitle = "Distribution of % of renters paying >30% of income on rent (ACS 2019-2023)",
+    x = "Census Region",
+    y = "% of Renters Cost-Burdened (>30%)",
+    fill = "Region"
+  ) +
+  scale_fill_viridis_d() +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    strip.text = element_text(face = "bold")
+  )
+```
+
+
+```{r rent-region-interactive, fig.height = 5}
+rent_dist <- rent_clean %>%
+  mutate(
+    burden_category = case_when(
+      pct_cost_burdened <35 ~ "Low Burden (<35%)",
+      pct_cost_burdened < 45 ~ "Moderate Burden (35-45%)",
+      pct_cost_burdened < 55 ~ "High Burden (45-55%)",
+      TRUE ~ "Very high burden (>= 55%)"
+    ),
+    burden_category = factor(
+      burden_category,
+      levels = c("Low Burden (<35%)",
+                 "Moderate Burden (35-45%)",
+                 "High Burden (45-55%)",
+                 "Very High Burden (>= 55%)")
+    ) 
+  ) %>%
+      count(burden_category, sort = TRUE)
+
+p_q9 <- ggplot(rent_dist,
+               aes(x = burden_category, y = n,
+                   fill = burden_category,
+                   text = paste(
+                     "Category:", burden_category,
+                     "Number of state:", n
+                   ))) +
+  geom_col() +
+  labs(
+    title = "Distribution of Rent Burden Across States",
+    subtitle = "Number of states in each rent burden category (ACS 2019-2023)",
+    x = "Rent Burden Category",
+    y = "Number of States",
+    fill = "Category"
+  ) +
+  scale_fill_viridis_d() +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 15, hjust = 1)
+  )
+
+ggplotly(p_q9, tooltip = "text")
+```
+
+```{r rent-region-diff, fig.height=5}
+rent_region_nogeo <- rent_region %>%
+  st_drop_geometry()
+
+region_summary <- rent_region_nogeo %>%
+  group_by(region) %>%
+  summarize(
+    avg_burden = mean(pct_cost_burdened, na.rm = TRUE),
+    .groups = "drop")
+
+p_q7_detail <- ggplot() +
+
+geom_jitter(
+data = rent_region_nogeo,
+aes(
+x = region,
+y = pct_cost_burdened,
+color = region,
+text = paste(
+"State:", NAME,
+"
+Region:", region,
+"
+% Cost-burdened:", pct_cost_burdened
+)
+),
+width = 0.15, size = 2.5, alpha = 0.9
+) +
+
+
+geom_point(
+data = region_summary,
+aes(
+x = region,
+y = avg_burden,
+text = paste(
+"Region:", region,
+"
+Average % cost-burdened:", round(avg_burden, 1)
+)
+),
+size = 5, color = "black"
+) +
+geom_line(
+data = region_summary,
+aes(x = region, y = avg_burden, group = 1),
+linewidth = 1, color = "black"
+) +
+labs(
+title = "Rent Burden Across U.S. Regions and States",
+subtitle = "Points show states; black markers show regional averages (ACS 2019–2023)",
+x = "Census Region",
+y = "% of Renters Cost-Burdened (>30%)",
+color = "Region"
+) +
+scale_color_viridis_d() +
+theme_minimal(base_size = 13) +
+theme(
+plot.title = element_text(face = "bold"),
+axis.text.x = element_text(angle = 15, hjust = 1)
+)
+
+ggplotly(p_q7_detail, tooltip = "text")
+```
+
+
+#8.
+Within the 2019–2023 period, how does rent burden relate to overall economic conditions, such as median household income, across U.S. states and regions?
+
+```{r severe-rent-burden, fig.height = 5}
+rent_scatter <- rent_region %>%
+  st_drop_geometry()
+
+region_avgs <- rent_scatter %>%
+  group_by(region) %>%
+  summarize(
+    avg_cost_burdened = mean(pct_cost_burdened, na.rm = TRUE),
+    avg_severe_burdened = mean(pct_severely_burdened, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+med_cost <- median(rent_scatter$pct_cost_burdened, na.rm = TRUE)
+med_severe <- median(rent_scatter$pct_severely_burdened, na.rm = TRUE)
+
+p_q8 <- ggplot(
+  rent_scatter,
+  aes(
+    x = pct_cost_burdened,
+    y = pct_severely_burdened,
+    color = region,
+    text = paste(
+      "State:", NAME,
+      "Region", region,
+      "% Cost-burdened (30%+):", pct_cost_burdened,
+      "% Severely burdened (50%+):", pct_severely_burdened
+    )
+  )
+) +
+  geom_point(size = 3, alpha = 0.9) +
+  geom_point(data = region_avgs,
+             aes(x = avg_cost_burdened,
+                 y = avg_severe_burdened),
+             inherit.aes = FALSE,
+             size = 5,
+             shape = 21,
+             fill = "white",
+             color = "black") +
+  geom_vline(xintercept = med_cost, color = "grey50") +
+  geom_hline(yintercept = med_severe, color = "grey50") +
+  scale_color_viridis_d() +
+  labs(
+    title = "Overall vs Severe Rent Burden Across States",
+    subtitle = "Points = states; black circles = Regional Averages, dashed lines = Overall Medians (ACS 2019-2023)",
+    x = "% of renters cost-burdened (>30% of income on rent)",
+    y = "% of renters severely burdened (>50% of income on rent)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold")
+  )
+
+ggplotly(p_q8, tooltip = "text")
+```
